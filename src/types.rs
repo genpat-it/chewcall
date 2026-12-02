@@ -166,6 +166,7 @@ pub struct Config {
     pub use_prodigal_ffi: bool,         // use libprodigal FFI instead of subprocess
     pub brute_residual: bool, // bypass minimizer pre-filter, align residuals against all reps
     pub lexicographic_minimizers: bool, // fast mode: use lexicographic (compat) minimizer ordering instead of FNV-1a hash
+    pub locus_expansion: bool, // fast mode: align all reps of a candidate locus whose best candidate BSR is promising
 }
 
 impl Default for Config {
@@ -190,6 +191,7 @@ impl Default for Config {
             use_prodigal_ffi: false,
             brute_residual: false,
             lexicographic_minimizers: false,
+            locus_expansion: false,
         }
     }
 }

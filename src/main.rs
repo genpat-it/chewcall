@@ -116,6 +116,14 @@ struct Cli {
     #[arg(long)]
     brute_residual: bool,
 
+    /// Locus expansion (fast mode, experimental): when a locus enters the candidate
+    /// set with a promising but sub-threshold BSR (>= 0.4), align all of its
+    /// representatives, not only the top-ranked ones. Recovers matches that the
+    /// minimizer top-K misses (short proteins, ranking ties). Off by default:
+    /// concordance with chewBBACA improves on some datasets and worsens on others.
+    #[arg(long)]
+    locus_expansion: bool,
+
     /// Minimizer ordering for the fast-mode pre-filter: "hash" (FNV-1a, default,
     /// deterministic) or "lexicographic" (mirrors chewBBACA's Python ordering).
     /// Only affects the Phase 4 candidate selection; reported for determinism studies.
@@ -169,6 +177,7 @@ fn main() {
         max_targets: cli.max_targets,
         use_prodigal_ffi: cli.prodigal_ffi,
         brute_residual: cli.brute_residual,
+        locus_expansion: cli.locus_expansion,
         lexicographic_minimizers: match cli.minimizer_order.as_str() {
             "hash" => false,
             "lexicographic" => true,

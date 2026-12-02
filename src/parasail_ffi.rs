@@ -93,6 +93,59 @@ pub fn sw_simd(query: &[u8], target: &[u8]) -> (i32, u32, u32) {
     (score, (end_query + 1) as u32, (end_ref + 1) as u32) // convert to 1-based
 }
 
+/// Per-byte maximum substitution score, clamped at 0, under the exact scoring
+/// parasail uses (BLOSUM62 with its own character mapping). Derived from parasail
+/// itself: a local alignment of two single residues scores max(0, s(a, b)).
+/// Indexed as [query byte] for the row maximum and [target byte] for the column
+/// maximum (identical for a symmetric matrix, kept separate for rigour).
+struct ScoreBounds {
+    row_max: [i32; 256],
+    col_max: [i32; 256],
+}
+
+static SCORE_BOUNDS: std::sync::OnceLock<ScoreBounds> = std::sync::OnceLock::new();
+
+fn score_bounds() -> &'static ScoreBounds {
+    SCORE_BOUNDS.get_or_init(|| {
+        let mut row_max = [0i32; 256];
+        let mut col_max = [0i32; 256];
+        // Translated proteins only contain ASCII; probe all 7-bit bytes and give
+        // every other byte the global maximum so the bound stays valid.
+        let mut global = 0i32;
+        for a in 1u8..=127 {
+            for b in 1u8..=127 {
+                let (s, _, _) = sw_simd(&[a], &[b]);
+                row_max[a as usize] = row_max[a as usize].max(s);
+                col_max[b as usize] = col_max[b as usize].max(s);
+                global = global.max(s);
+            }
+        }
+        for c in 128..256 {
+            row_max[c] = global;
+            col_max[c] = global;
+        }
+        row_max[0] = global;
+        col_max[0] = global;
+        ScoreBounds { row_max, col_max }
+    })
+}
+
+/// Upper bound on any local-alignment score of `query` against any target:
+/// every aligned pair contributes at most the row maximum of its query residue,
+/// gaps only subtract, and each query position is used at most once.
+#[inline]
+pub fn query_score_upper_bound(query: &[u8]) -> i32 {
+    let b = score_bounds();
+    query.iter().map(|&c| b.row_max[c as usize]).sum()
+}
+
+/// Same bound from the target side (column maxima).
+#[inline]
+pub fn target_score_upper_bound(target: &[u8]) -> i32 {
+    let b = score_bounds();
+    target.iter().map(|&c| b.col_max[c as usize]).sum()
+}
+
 /// SIMD SW with full position tracking (score, query_start/end, target_start/end).
 ///
 /// Computes target_start by reverse-aligning from the end positions.
@@ -141,6 +194,28 @@ mod tests {
         let (score, _, _) = sw_simd(seq, seq);
         let rust_score = crate::sw::self_score(seq);
         assert_eq!(score, rust_score, "parasail vs Rust self-score mismatch");
+    }
+
+    #[test]
+    fn test_score_upper_bound_holds() {
+        // The bound must never be below the real score, including odd residues.
+        let seqs: [&[u8]; 6] = [
+            b"ACDEFGHIKLMNPQRSTVWY",
+            b"MKKLLPTAAAGLLLLAAQPAMA",
+            b"XXXXWWWWCCCC",
+            b"MSTNPKPQRKTKRNTNRRPQDVKFPGG*",
+            b"BZJUOX",
+            b"W",
+        ];
+        for q in seqs {
+            for t in seqs {
+                let (s, _, _) = sw_simd(q, t);
+                assert!(s <= query_score_upper_bound(q), "query bound violated");
+                assert!(s <= target_score_upper_bound(t), "target bound violated");
+            }
+            let (selfs, _, _) = sw_simd(q, q);
+            assert!(selfs <= query_score_upper_bound(q));
+        }
     }
 
     #[test]

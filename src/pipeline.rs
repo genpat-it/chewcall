@@ -134,6 +134,17 @@ fn register_novel_allele(
     inf_id
 }
 
+/// `DEBUG_LOCUS` environment variable, read once (it used to be read inside the
+/// per-genome classification loop).
+fn debug_locus() -> Option<usize> {
+    static DEBUG_LOCUS: std::sync::OnceLock<Option<usize>> = std::sync::OnceLock::new();
+    *DEBUG_LOCUS.get_or_init(|| {
+        std::env::var("DEBUG_LOCUS")
+            .ok()
+            .and_then(|s| s.parse::<usize>().ok())
+    })
+}
+
 fn group_hits_by_locus(
     hits: Vec<cluster::ClusterResult>,
 ) -> FxHashMap<usize, Vec<cluster::ClusterResult>> {
@@ -256,9 +267,7 @@ fn process_locus_hits(
                 if gi >= all_results.len() || locus_idx >= all_results[gi].len() {
                     continue;
                 }
-                let debug_li = std::env::var("DEBUG_LOCUS")
-                    .ok()
-                    .and_then(|s| s.parse::<usize>().ok());
+                let debug_li = debug_locus();
                 if debug_li == Some(locus_idx) && gi == 0 {
                     let prev = all_results[gi][locus_idx].class;
                     let cds_id = &cds_item.id;
@@ -650,7 +659,6 @@ pub fn run_allele_call(
         .collect();
 
     let mut novel_alleles: Vec<(String, Vec<u8>)> = Vec::new();
-    let mut contigs_info: Vec<output::ContigInfo> = Vec::new();
 
     // Track next allele ID per locus (for INF assignments)
     let mut next_allele_id: Vec<AlleleId> =
@@ -833,9 +841,7 @@ pub fn run_allele_call(
                         let gi = *genome_idx as usize;
                         let li = locus_idx as usize;
                         if gi < all_results.len() && li < num_loci {
-                            let debug_li = std::env::var("DEBUG_LOCUS")
-                                .ok()
-                                .and_then(|s| s.parse::<usize>().ok());
+                            let debug_li = debug_locus();
                             if debug_li == Some(li) && gi == 0 {
                                 let prev = all_results[gi][li].class;
                                 eprintln!("  [DEBUG Phase3a] genome={} locus={}: {} + EXC(allele={}) hash={:?}",
@@ -899,9 +905,7 @@ pub fn run_allele_call(
                     for (genome_idx, _) in sorted_genomes.iter() {
                         let gi = *genome_idx as usize;
                         if gi < all_results.len() && li < num_loci {
-                            let debug_li = std::env::var("DEBUG_LOCUS")
-                                .ok()
-                                .and_then(|s| s.parse::<usize>().ok());
+                            let debug_li = debug_locus();
                             if debug_li == Some(li) && gi == 0 {
                                 let prev = all_results[gi][li].class;
                                 eprintln!("  [DEBUG Phase3c] genome={} locus={}: {} + protein_match (inf_allele={:?})",
@@ -1028,6 +1032,12 @@ pub fn run_allele_call(
     };
     let phase4_similarity = config.minimizer_threshold;
     let phase4_threshold = config.bsr_threshold + 0.1;
+    let expand_reps: Option<cluster::RepsByLocus> =
+        if config.locus_expansion && !compat_mode && !config.brute_residual {
+            Some(cluster::reps_by_locus(&schema.representatives))
+        } else {
+            None
+        };
 
     // Build self_scores map for BLAST functions
     let blast_self_scores: FxHashMap<usize, f64> = schema
@@ -1149,18 +1159,36 @@ pub fn run_allele_call(
             k,
             w,
             phase4_similarity,
-            30,
+            config.max_targets,
         )
     } else {
-        cluster::cluster_and_align_multi_similarity(
+        cluster::cluster_and_align_multi_similarity_bsr(
             &cluster_input,
             &schema.representatives,
             &index,
             k,
             w,
             phase4_similarity,
-            30,
+            config.max_targets,
+            phase4_threshold,
+            expand_reps.as_ref(),
         )
+    };
+    // Phase 4 hits per query protein, reused by the rescue phase, which repeats
+    // the same alignment (same function, representatives, index and parameters).
+    // Only valid for the plain fast path.
+    let phase4_plain = !compat_mode && !config.brute_residual && !config.lexicographic_minimizers;
+    let phase4_cache: Option<FxHashMap<usize, Vec<cluster::ClusterResult>>> = if phase4_plain {
+        let mut cache: FxHashMap<usize, Vec<cluster::ClusterResult>> = cluster_input
+            .iter()
+            .map(|(idx, _)| (*idx, Vec::new()))
+            .collect();
+        for hit in &cluster_results {
+            cache.entry(hit.cds_idx).or_default().push(hit.clone());
+        }
+        Some(cache)
+    } else {
+        None
     };
 
     eprintln!("  Phase 4 candidate hits: {}", cluster_results.len());
@@ -1243,16 +1271,30 @@ pub fn run_allele_call(
                 repdet_threshold,
             )
         } else {
-            let rep_index = cluster::build_minimizer_index(&current_reps, k, w);
+            // Iteration 1 aligns against the unchanged schema representatives, so
+            // the Phase 4 index (hash ordering) can be reused instead of rebuilt.
+            let rebuilt;
+            let rep_index = if iteration == 1 && !lex_order {
+                &index
+            } else {
+                rebuilt = cluster::build_minimizer_index(&current_reps, k, w);
+                &rebuilt
+            };
+            let iter_expand = if config.locus_expansion {
+                Some(cluster::reps_by_locus(&current_reps))
+            } else {
+                None
+            };
             cluster::cluster_and_align_multi_limited_bsr(
                 &still_unmatched,
                 &current_reps,
-                &rep_index,
+                rep_index,
                 k,
                 w,
                 min_shared,
                 5,
                 repdet_threshold,
+                iter_expand.as_ref(),
             )
         };
         let t5_align_done = std::time::Instant::now();
@@ -1426,15 +1468,59 @@ pub fn run_allele_call(
             rescue_input.len()
         );
         if !rescue_input.is_empty() {
-            let rescue_hits = cluster::cluster_and_align_multi_similarity(
-                &rescue_input,
-                &schema.representatives,
-                &index,
-                k,
-                w,
-                phase4_similarity,
-                30,
-            );
+            let rescue_hits = if let Some(cache) = phase4_cache.as_ref() {
+                // Same alignment as Phase 4: reuse its hits for every protein it
+                // already aligned (keyed by the protein's canonical CDS index).
+                // Proteins outside `protein_hashes_by_idx` were matched exactly in
+                // Phase 3c; process_locus_hits ignores their hits, so skip them.
+                let mut hits = Vec::new();
+                let mut to_align: Vec<(usize, Vec<u8>)> = Vec::new();
+                for (idx, protein) in &rescue_input {
+                    let Some(ph) = protein_hashes_by_idx.get(idx) else {
+                        continue;
+                    };
+                    let canonical = cds_indices_by_protein_hash
+                        .get(ph)
+                        .and_then(|v| v.first())
+                        .copied();
+                    match canonical.and_then(|c| cache.get(&c)) {
+                        Some(cached) => hits.extend(cached.iter().map(|h| {
+                            let mut h = h.clone();
+                            h.cds_idx = *idx;
+                            h
+                        })),
+                        None => to_align.push((*idx, protein.clone())),
+                    }
+                }
+                if !to_align.is_empty() {
+                    hits.extend(cluster::cluster_and_align_multi_similarity_bsr(
+                        &to_align,
+                        &schema.representatives,
+                        &index,
+                        k,
+                        w,
+                        phase4_similarity,
+                        config.max_targets,
+                        phase4_threshold,
+                        expand_reps.as_ref(),
+                    ));
+                }
+                eprintln!(
+                    "  Rescue: reused Phase 4 alignments, {} proteins aligned anew",
+                    to_align.len()
+                );
+                hits
+            } else {
+                cluster::cluster_and_align_multi_similarity(
+                    &rescue_input,
+                    &schema.representatives,
+                    &index,
+                    k,
+                    w,
+                    phase4_similarity,
+                    config.max_targets,
+                )
+            };
             let rescue_hits_by_locus = group_hits_by_locus(rescue_hits);
             let mut rescue_loci: Vec<_> = rescue_hits_by_locus.keys().copied().collect();
             rescue_loci.sort_unstable();
@@ -1473,30 +1559,10 @@ pub fn run_allele_call(
     eprintln!("[Phase 6] Building contigs info...");
     // O(all_cds) scan: for each CDS, check if it was classified to a locus
     // Uses pre-computed hashes from Phase 2 (avoids re-hashing 4M+ sequences)
-    for (hash, occurrences) in &hash_to_genomes {
-        let Some(&(locus_idx, _, _)) = cds_classifications.get(hash) else {
-            continue;
-        };
-        let li = locus_idx as usize;
-        let cds_length = hash_to_len.get(hash).copied().unwrap_or(0);
-        for (genome_idx, coord) in occurrences {
-            let gi = *genome_idx as usize;
-            if gi < all_results.len() && li < num_loci && all_results[gi][li].class.is_valid() {
-                if let Some(coord) = coord {
-                    contigs_info.push(output::ContigInfo {
-                        genome: genome_paths[gi].clone(),
-                        contig: coord.contig.clone(),
-                        locus: loci_list[li].clone(),
-                        start: coord.start,
-                        stop: coord.stop,
-                        strand: coord.strand,
-                        cds_length,
-                        class: all_results[gi][li].class,
-                    });
-                }
-            }
-        }
-    }
+    // Rows are formatted straight from the map entries in Phase 7 (in this
+    // iteration order, so the file is unchanged) instead of materialising one
+    // struct with three cloned strings per row.
+    let contig_entries: Vec<_> = hash_to_genomes.iter().collect();
 
     // --- Phase 7: Write output files ---
     let t7 = std::time::Instant::now();
@@ -1554,7 +1620,39 @@ pub fn run_allele_call(
         eprintln!("[Schema] Appended {n} novel alleles to schema FASTA files.");
     }
 
-    output::write_contigs_info(&output_dir.join("results_contigsInfo.tsv"), &contigs_info)?;
+    output::write_contigs_info_rows(
+        &output_dir.join("results_contigsInfo.tsv"),
+        contig_entries.len(),
+        |i, buf| {
+            use std::io::Write;
+            let (hash, occurrences) = contig_entries[i];
+            let Some(&(locus_idx, _, _)) = cds_classifications.get(hash) else {
+                return;
+            };
+            let li = locus_idx as usize;
+            let cds_length = hash_to_len.get(hash).copied().unwrap_or(0);
+            for (genome_idx, coord) in occurrences.iter() {
+                let gi = *genome_idx as usize;
+                if gi < all_results.len() && li < num_loci && all_results[gi][li].class.is_valid() {
+                    if let Some(coord) = coord {
+                        writeln!(
+                            buf,
+                            "{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}",
+                            genome_paths[gi],
+                            coord.contig,
+                            loci_list[li],
+                            coord.start,
+                            coord.stop,
+                            coord.strand,
+                            cds_length,
+                            all_results[gi][li].class.as_str()
+                        )
+                        .expect("write to Vec cannot fail");
+                    }
+                }
+            }
+        },
+    )?;
 
     // Summary
     let mut class_counts: FxHashMap<Classification, usize> = FxHashMap::default();

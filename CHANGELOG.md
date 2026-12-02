@@ -3,6 +3,53 @@
 All notable changes to chewcall are documented here.
 The format is based on [Keep a Changelog](https://keepachangelog.com/).
 
+## [Unreleased] - 0.4.0
+
+### Performance
+All changes below give byte-identical output files (alleles, hashed alleles,
+contigsInfo, statistics, loci summary, novel alleles) on the four BeONE
+consortium datasets, with shared CDS and end-to-end.
+- Exact alignment pruning: a candidate representative is skipped when an upper
+  bound on any local-alignment score (sum of per-residue maximum substitution
+  scores, derived from parasail's own BLOSUM62 scoring) cannot reach the BSR
+  threshold. Pruned pairs could only produce discarded sub-threshold hits.
+- Phase 4 and rescue no longer compute start/end positions for hits below the
+  phase threshold (they were discarded downstream).
+- The rescue phase reuses the Phase 4 alignments (same function, representatives,
+  index and parameters) instead of realigning every residual protein.
+- Representative determination reuses the Phase 4 minimizer index on its first
+  iteration instead of rebuilding it.
+- Output matrices, statistics and contigsInfo are formatted in parallel, in
+  bounded windows, and written in order; the per-locus summary is computed in one
+  row-major pass. contigsInfo rows are formatted straight from the CDS map instead
+  of materialising one struct with three cloned strings per row.
+- `DEBUG_LOCUS` is read once instead of inside the per-genome classification loop.
+
+Measured on the BeONE consortium datasets with shared CDS, 24 threads
+(wall time: median of 3 alternating v0.3/v0.4 runs; peak RSS):
+
+| Dataset | v0.3 | v0.4 | Speed-up | Peak RSS v0.3 → v0.4 |
+|---|---|---|---|---|
+| *L. monocytogenes* cgMLST | 11.7 s | 7.7 s | 1.5× | 1.82 → 1.45 GB |
+| *E. coli* wgMLST | 29.2 s | 17.5 s | 1.7× | 2.24 → 2.07 GB |
+| *C. jejuni* wgMLST | 11.0 s | 6.0 s | 1.8× | 0.96 → 0.88 GB |
+| *S. enterica* wgMLST | 39.8 s | 23.4 s | 1.7× | 4.74 → 3.67 GB |
+| *S. enterica* wgMLST, end-to-end | 157 s | 91 s | 1.7× | 5.67 → 4.40 GB |
+
+The end-to-end row is a single run of each version.
+
+### Added
+- `--locus-expansion` (experimental, off by default): when a locus enters the
+  candidate set with a promising but sub-threshold BSR (>= 0.4), align all of its
+  representatives. Recovers matches the minimizer top-K misses for short proteins
+  and ranking ties (e.g. 10 *S. enterica* wgMLST cells where chewBBACA finds the
+  same allele). Off by default because concordance with chewBBACA does not
+  improve uniformly across datasets.
+
+### Fixed
+- `--max-targets` was ignored in fast mode (Phase 4 and rescue used a hardcoded
+  30). It now applies; the default (30) is unchanged.
+
 ## [0.3.0] - 2026-06-29
 
 ### Added

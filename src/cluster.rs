@@ -123,6 +123,29 @@ pub fn find_clusters_similarity(
     indices
 }
 
+/// Diagnostic helper: number of query minimizers and every candidate
+/// representative ranked as the pre-filter ranks them (shared count desc,
+/// representative index asc).
+pub fn debug_rank_candidates(
+    protein: &[u8],
+    index: &FxHashMap<Minimizer, Vec<usize>>,
+    k: usize,
+    w: usize,
+) -> (usize, Vec<(usize, usize)>) {
+    let query_minimizers = extract_minimizers(protein, k, w);
+    let mut counts: FxHashMap<usize, usize> = FxHashMap::default();
+    for m in &query_minimizers {
+        if let Some(reps) = index.get(m) {
+            for &rep_idx in reps {
+                *counts.entry(rep_idx).or_default() += 1;
+            }
+        }
+    }
+    let mut ranked: Vec<(usize, usize)> = counts.into_iter().collect();
+    ranked.sort_unstable_by(|a, b| b.1.cmp(&a.1).then(a.0.cmp(&b.0)));
+    (query_minimizers.len(), ranked)
+}
+
 /// Extract minimizers from a protein sequence.
 /// Uses canonical (minimum) hash within each window of w consecutive k-mers.
 fn extract_minimizers(seq: &[u8], k: usize, w: usize) -> Vec<Minimizer> {
@@ -481,39 +504,103 @@ pub fn cluster_and_align(
         .collect()
 }
 
+/// Representative indices grouped by locus, used to expand a candidate locus
+/// to all of its representatives.
+pub type RepsByLocus = FxHashMap<LocusIdx, Vec<usize>>;
+
+pub fn reps_by_locus(representatives: &[Representative]) -> RepsByLocus {
+    let mut by_locus: RepsByLocus = FxHashMap::default();
+    for (i, r) in representatives.iter().enumerate() {
+        by_locus.entry(r.locus_idx).or_default().push(i);
+    }
+    by_locus
+}
+
+/// Locus expansion: when a locus enters the candidate set but its best candidate
+/// representative scores BSR in [EXPAND_MIN_BSR, min_bsr + 0.1), the remaining
+/// representatives of that locus are aligned too. The minimizer pre-filter can
+/// rank the locus's best representative out of the top-K (ties, short proteins)
+/// even though the locus itself was found.
+pub const EXPAND_MIN_BSR: f64 = 0.4;
+
+/// Exact pruning: a representative is skipped when the score upper bound
+/// (see `parasail_ffi::query_score_upper_bound`) cannot reach `min_bsr`.
+/// Skipped pairs could only produce BSR < min_bsr, which callers discard, so the
+/// returned hits are identical to aligning every candidate.
+#[inline]
+fn cannot_reach(query_ub: i32, rep: &Representative, min_bsr: f64) -> bool {
+    if min_bsr <= 0.0 || rep.self_score <= 0.0 {
+        return false;
+    }
+    let ub = query_ub.min(crate::parasail_ffi::target_score_upper_bound(
+        &rep.protein_seq,
+    ));
+    (ub as f64) / rep.self_score < min_bsr
+}
+
 fn collect_best_hits_per_locus(
     protein: &[u8],
     representatives: &[Representative],
     clusters: &[usize],
+    min_bsr: f64,
+    expand: Option<&RepsByLocus>,
 ) -> Vec<(LocusIdx, usize, i32, f64)> {
     use crate::parasail_ffi;
 
-    // Try ALL representatives per locus and keep the one with highest BSR.
-    // Previous code took the first rep per locus (by index), which could miss
-    // a much better-scoring representative of the same locus.
+    let query_ub = if min_bsr > 0.0 {
+        parasail_ffi::query_score_upper_bound(protein)
+    } else {
+        i32::MAX
+    };
+    // Candidates are pruned at min_bsr in both modes: expansion is triggered only
+    // by candidates that were actually aligned (pruning them less would cost
+    // ~15% more alignments for a handful of extra triggers).
+    let candidate_prune = min_bsr;
+
+    // Try ALL candidate representatives per locus and keep the one with highest BSR.
     let mut best_per_locus: FxHashMap<LocusIdx, (usize, i32, f64)> = FxHashMap::default();
-
-    for &rep_idx in clusters {
-        let locus_idx = representatives[rep_idx].locus_idx;
-
-        let (score, _, _) = parasail_ffi::sw_simd(protein, &representatives[rep_idx].protein_seq);
-        if score <= 0 {
-            continue;
-        }
-        let self_score = representatives[rep_idx].self_score;
-        if self_score <= 0.0 {
-            continue;
-        }
-        let bsr = score as f64 / self_score;
-
-        match best_per_locus.entry(locus_idx) {
-            std::collections::hash_map::Entry::Occupied(mut e) => {
-                if bsr > e.get().2 {
+    let consider =
+        |rep_idx: usize, prune_bsr: f64, best: &mut FxHashMap<LocusIdx, (usize, i32, f64)>| {
+            let rep = &representatives[rep_idx];
+            if cannot_reach(query_ub, rep, prune_bsr) {
+                return;
+            }
+            let (score, _, _) = parasail_ffi::sw_simd(protein, &rep.protein_seq);
+            if score <= 0 || rep.self_score <= 0.0 {
+                return;
+            }
+            let bsr = score as f64 / rep.self_score;
+            match best.entry(rep.locus_idx) {
+                std::collections::hash_map::Entry::Occupied(mut e) => {
+                    if bsr > e.get().2 || (bsr == e.get().2 && rep_idx < e.get().0) {
+                        e.insert((rep_idx, score, bsr));
+                    }
+                }
+                std::collections::hash_map::Entry::Vacant(e) => {
                     e.insert((rep_idx, score, bsr));
                 }
             }
-            std::collections::hash_map::Entry::Vacant(e) => {
-                e.insert((rep_idx, score, bsr));
+        };
+
+    for &rep_idx in clusters {
+        consider(rep_idx, candidate_prune, &mut best_per_locus);
+    }
+
+    if let Some(by_locus) = expand {
+        let upper = min_bsr + 0.1;
+        let mut to_expand: Vec<LocusIdx> = best_per_locus
+            .iter()
+            .filter(|(_, &(_, _, bsr))| bsr >= EXPAND_MIN_BSR && bsr < upper)
+            .map(|(&l, _)| l)
+            .collect();
+        to_expand.sort_unstable();
+        for locus in to_expand {
+            if let Some(reps) = by_locus.get(&locus) {
+                for &rep_idx in reps {
+                    if !clusters.contains(&rep_idx) {
+                        consider(rep_idx, min_bsr, &mut best_per_locus);
+                    }
+                }
             }
         }
     }
@@ -534,7 +621,7 @@ fn cluster_and_align_multi_inner<F>(
 where
     F: Fn(&[u8]) -> Vec<usize> + Sync,
 {
-    cluster_and_align_multi_inner_bsr(proteins, representatives, find_candidates, 0.0)
+    cluster_and_align_multi_inner_bsr(proteins, representatives, find_candidates, 0.0, None)
 }
 
 fn cluster_and_align_multi_inner_bsr<F>(
@@ -542,6 +629,7 @@ fn cluster_and_align_multi_inner_bsr<F>(
     representatives: &[Representative],
     find_candidates: F,
     min_bsr: f64,
+    expand: Option<&RepsByLocus>,
 ) -> Vec<ClusterResult>
 where
     F: Fn(&[u8]) -> Vec<usize> + Sync,
@@ -557,7 +645,8 @@ where
                 return Vec::new().into_iter();
             }
 
-            let best_hits = collect_best_hits_per_locus(protein, representatives, &clusters);
+            let best_hits =
+                collect_best_hits_per_locus(protein, representatives, &clusters, min_bsr, expand);
             let mut hits = Vec::with_capacity(best_hits.len());
 
             for (_locus_idx, rep_idx, score, bsr) in best_hits {
@@ -610,12 +699,14 @@ pub fn cluster_and_align_multi_limited_bsr(
     min_shared: usize,
     max_targets: usize,
     min_bsr: f64,
+    expand: Option<&RepsByLocus>,
 ) -> Vec<ClusterResult> {
     cluster_and_align_multi_inner_bsr(
         proteins,
         representatives,
         |protein| find_clusters(protein, index, k, w, min_shared, max_targets),
         min_bsr,
+        expand,
     )
 }
 
@@ -639,7 +730,13 @@ pub fn cluster_and_align_multi_brute_bsr(
     min_bsr: f64,
 ) -> Vec<ClusterResult> {
     let all: Vec<usize> = (0..representatives.len()).collect();
-    cluster_and_align_multi_inner_bsr(proteins, representatives, |_protein| all.clone(), min_bsr)
+    cluster_and_align_multi_inner_bsr(
+        proteins,
+        representatives,
+        |_protein| all.clone(),
+        min_bsr,
+        None,
+    )
 }
 
 /// Return the best hit for each candidate locus using a similarity filter.
@@ -655,6 +752,29 @@ pub fn cluster_and_align_multi_similarity(
     cluster_and_align_multi_inner(proteins, representatives, |protein| {
         find_clusters_similarity(protein, index, k, w, min_similarity, max_targets)
     })
+}
+
+/// Like `cluster_and_align_multi_similarity` but only returns hits with
+/// BSR >= `min_bsr` (pruning alignments that cannot reach it) and optionally
+/// expands promising loci to all their representatives.
+pub fn cluster_and_align_multi_similarity_bsr(
+    proteins: &[(usize, Vec<u8>)],
+    representatives: &[Representative],
+    index: &FxHashMap<Minimizer, Vec<usize>>,
+    k: usize,
+    w: usize,
+    min_similarity: f64,
+    max_targets: usize,
+    min_bsr: f64,
+    expand: Option<&RepsByLocus>,
+) -> Vec<ClusterResult> {
+    cluster_and_align_multi_inner_bsr(
+        proteins,
+        representatives,
+        |protein| find_clusters_similarity(protein, index, k, w, min_similarity, max_targets),
+        min_bsr,
+        expand,
+    )
 }
 
 /// Like `cluster_and_align_multi_similarity` but uses lexicographic (compat)
