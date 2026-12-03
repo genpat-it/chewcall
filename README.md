@@ -269,6 +269,19 @@ Companion reproduction scripts for the benchmarks referenced in the
 manuscript are not part of this public release; they are available on
 request from the authors.
 
+## Citation
+
+chewcall reimplements the AlleleCall algorithm of chewBBACA. If you use
+chewcall, please also cite chewBBACA:
+
+> Silva M, Machado MP, Silva DN, Rossi M, Moran-Gilad J, Santos S, Ramirez M,
+> Carriço JA. chewBBACA: A complete suite for gene-by-gene schema creation and
+> strain identification. *Microbial Genomics* 2018;4(3):e000166.
+> [doi:10.1099/mgen.0.000166](https://doi.org/10.1099/mgen.0.000166)
+
+An overview of the algorithm is available at
+[genpat-it.github.io/chewcall](https://genpat-it.github.io/chewcall/).
+
 ## License
 
 This project is distributed under the GNU General Public License v3.0 or later

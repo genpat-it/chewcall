@@ -8,6 +8,10 @@ this directory.  The naming convention is
 so `04_tables_runtime_concordance.py` produces Tables 1--3, while
 `05_table_clustering.py` produces Table 6 and so on.
 
+**Version.** The manuscript results were produced with chewcall v0.3.0.
+Check out that tag before building (`git checkout v0.3.0`). Later versions
+give the same allele calls but may differ in runtime and memory.
+
 ## One-click reproduction (Makefile)
 
 Everything is driven by the `Makefile` in this directory:

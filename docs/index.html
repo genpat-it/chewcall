@@ -1,0 +1,267 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<meta name="claude:viewport-fit-sides" content="cover">
+<title>chewcall algorithm</title>
+<meta name="description" content="How chewcall calls cgMLST/wgMLST alleles: exact matching, a minimizer pre-filter, SIMD Smith-Waterman scoring and the chewBBACA classification rules.">
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link href="https://fonts.googleapis.com/css2?family=Hanken+Grotesk:wght@400;500;700&family=JetBrains+Mono:wght@400&display=swap" rel="stylesheet">
+<style>
+/* VOICE work: a technical explainer for bioinformaticians
+   IDEA an engineering drawing of a sorting line: each CDS travels down one route of stations and leaves at the first one that settles it
+   PICTURE the pipeline drawn as one bold route; CDS tokens peel off at each exit, survivors reach the classifier
+   COLOUR white, black ink, concrete planes, safety yellow on the route only
+   TYPE Hanken Grotesk 500 display + Hanken Grotesk text, JetBrains Mono for code
+   LAYOUT laptop: modest title top-left, figures top-right, the route full width beneath; phone: title, route turned vertical, figures */
+:root{color-scheme:light dark;--bg:light-dark(#ffffff,#1a1a19);--ink:light-dark(#111111,#ececea);--mute:light-dark(#55554f,#a9a9a2);--plane:light-dark(#d8d8d4,#2c2c2a);--soft:light-dark(#f1f1ee,#232321);--line:light-dark(#bdbdb7,#4a4a46);--hi:#ffe600;--hiInk:#111111}
+:root[data-theme=light]{color-scheme:light}
+:root[data-theme=dark]{color-scheme:dark}
+*{box-sizing:border-box;min-width:0}
+html,body{margin:0}
+body{background:var(--bg);color:var(--ink);font:16.5px/1.6 "Hanken Grotesk",system-ui,sans-serif;overflow-x:clip}
+a{color:inherit;text-underline-offset:3px}
+code,pre{font-family:"JetBrains Mono",ui-monospace,monospace;font-size:14px}
+code{background:var(--soft);padding:1px 5px;border-radius:3px}
+pre{background:var(--soft);border:1px solid var(--line);padding:14px 16px;overflow-x:auto;line-height:1.5}
+.band{padding-block:clamp(28px,4vw,60px);padding-left:max(5vw,16px,env(safe-area-inset-left,0px));padding-right:max(5vw,16px,env(safe-area-inset-right,0px))}
+.wrap{max-width:1240px;margin:0 auto}
+nav{display:flex;flex-wrap:wrap;gap:6px 22px;align-items:baseline;padding-bottom:22px;border-bottom:1px solid var(--ink)}
+nav b{font-weight:700;font-size:19px;margin-right:auto}
+nav a{text-decoration:none;color:var(--mute)}
+nav a:hover{color:var(--ink)}
+.head{display:grid;grid-template-columns:minmax(0,1.3fr) minmax(0,1fr);gap:32px;align-items:end;padding-top:34px}
+h1{font-weight:500;font-size:clamp(32px,4.4vw,50px);line-height:1.05;letter-spacing:-.02em;margin:0}
+.lede{color:var(--mute);margin:14px 0 0;max-width:62ch}
+.figs{display:grid;grid-template-columns:repeat(3,minmax(0,1fr));border-top:1px solid var(--ink)}
+.figs div{padding:12px 10px 0 0}
+.figs strong{display:block;font-weight:500;font-size:clamp(26px,3vw,36px);line-height:1.1;letter-spacing:-.02em;white-space:nowrap}
+.figs span{font-size:14px;color:var(--mute)}
+.fig{position:relative;margin-top:30px;background:var(--plane);min-height:330px}
+.fig>svg{position:absolute;inset:0;width:100%;height:100%}
+.fig svg text{font:14px "Hanken Grotesk",system-ui,sans-serif;fill:var(--ink)}
+.cap{font-size:14px;color:var(--mute);margin:10px 0 0}
+h2{font-weight:500;font-size:clamp(26px,3vw,34px);line-height:1.1;letter-spacing:-.02em;margin:0 0 18px}
+h3{font-size:18px;margin:0 0 6px}
+.rule{border-top:1px solid var(--ink)}
+.steps{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:0 48px}
+.step{display:grid;grid-template-columns:44px minmax(0,1fr);gap:14px;padding:20px 0;border-bottom:1px solid var(--line)}
+.step .n{width:36px;height:36px;border-radius:50%;background:var(--ink);color:var(--bg);display:grid;place-items:center;font-weight:700}
+.step.key .n{background:var(--hi);color:var(--hiInk)}
+.step p{margin:0;color:var(--mute)}
+.two{display:grid;grid-template-columns:minmax(0,1fr) minmax(0,1fr);gap:48px;align-items:start}
+.eq{font-size:clamp(20px,2.4vw,26px);letter-spacing:-.01em;margin:8px 0 14px}
+.eq i{font-style:normal;border-bottom:3px solid var(--hi)}
+.bar{display:grid;grid-template-columns:7.5em minmax(0,1fr) 3.6em;gap:10px;align-items:center;margin:8px 0;font-size:15px}
+.bar .t{background:var(--soft);height:22px;position:relative}
+.bar .t b{position:absolute;inset:0 auto 0 0;background:var(--ink)}
+.bar .t .th{position:absolute;top:-4px;bottom:-4px;width:2px;background:var(--hi);outline:1px solid var(--ink)}
+.bar.ok .t b{background:var(--ink)}
+.bar.no .t b{background:var(--line)}
+.bar .v{text-align:right;font-variant-numeric:tabular-nums}
+.scroll{overflow-x:auto}
+table{border-collapse:collapse;width:100%;font-size:15px}
+th,td{text-align:left;padding:9px 10px;border-bottom:1px solid var(--line);vertical-align:top}
+th{font-weight:700;border-bottom:1px solid var(--ink)}
+td:first-child{font-family:"JetBrains Mono",ui-monospace,monospace;font-size:14px;white-space:nowrap}
+.tag{display:inline-block;background:var(--hi);color:var(--hiInk);padding:0 6px;font-weight:700;font-size:13px}
+.note{background:var(--soft);border-left:3px solid var(--ink);padding:14px 18px;color:var(--mute)}
+footer{color:var(--mute);font-size:14px}
+@media(max-width:820px){.head,.two,.steps{grid-template-columns:minmax(0,1fr)}.head{gap:22px}}
+@media(max-width:600px){table{font-size:13px}th,td{padding:7px 5px}.stack thead{display:none}.stack tr{display:grid;padding-block:8px;border-bottom:1px solid var(--line)}.stack td{display:flex;justify-content:space-between;gap:12px;border:0;padding:3px 0}.stack td::before{content:attr(data-l);color:var(--mute);font-family:"Hanken Grotesk",sans-serif}}
+@media(prefers-reduced-motion:reduce){.tok{animation:none!important}}
+</style>
+</head>
+<body>
+<header class="band">
+ <div class="wrap">
+  <nav><b>chewcall</b><a href="#pipeline">Pipeline</a><a href="#bsr">Scoring</a><a href="#filter">Pre-filter</a><a href="#classes">Classes</a><a href="#audit">Schema audit</a><a href="https://github.com/genpat-it/chewcall">GitHub</a></nav>
+  <div class="head">
+   <div>
+    <h1>How chewcall calls alleles</h1>
+    <p class="lede">chewcall follows the AlleleCall algorithm of chewBBACA step by step, with two changes: it is written in Rust, and it scores proteins with exact SIMD Smith-Waterman (parasail) instead of BLASTp. Each CDS moves down the line below and leaves at the first station that can settle it.</p>
+    <p class="lede" style="font-size:15px">The algorithm, the classification rules and the schema format are those of <a href="https://github.com/B-UMMI/chewBBACA">chewBBACA</a> (Silva et al., <a href="https://doi.org/10.1099/mgen.0.000166"><i>Microbial Genomics</i> 2018</a>). chewcall is an independent reimplementation, not affiliated with or endorsed by the chewBBACA authors.</p>
+   </div>
+   <div class="figs">
+    <div><strong>10.7–22.3×</strong><span>faster than chewBBACA 3.5.4</span></div>
+    <div><strong>100%</strong><span>DNA agreement on cells both tools call</span></div>
+    <div><strong>8</strong><span>BeONE datasets, ~28.7 M cells</span></div>
+   </div>
+  </div>
+  <div class="fig" id="route" role="img" aria-label="Pipeline: CDS are deduplicated, matched exactly by DNA then by protein, the rest go through a minimizer pre-filter and Smith-Waterman scoring, then representative determination, and finally classification into eleven classes."></div>
+  <p class="cap">Most CDS leave early: an exact DNA or protein hash match costs a table lookup. Only the remainder is aligned.</p>
+ </div>
+</header>
+
+<section class="band" id="pipeline">
+ <div class="wrap">
+  <h2>Seven stations, each cheaper than the next</h2>
+  <div class="steps rule">
+   <div class="step"><div class="n">1</div><div><h3>Load the schema</h3><p>Parse every locus and its <code>short/</code> representatives (a standard chewBBACA schema). Hash every allele's DNA and protein; compute each representative's self-alignment score once and cache it.</p></div></div>
+   <div class="step"><div class="n">2</div><div><h3>Find the CDS</h3><p>Predict genes with the built-in Rust port of Prodigal, or read pre-computed CDS (<code>--cds-input</code>) so both tools see exactly the same genes.</p></div></div>
+   <div class="step"><div class="n">3</div><div><h3>Deduplicate</h3><p>Hash every CDS. Thousands of genomes share most of their genes, so only distinct sequences go on; results are copied back to every genome that has them.</p></div></div>
+   <div class="step"><div class="n">4</div><div><h3>Exact matches</h3><p>A DNA hash hit on a schema allele is <b>EXC</b>. Otherwise translate, and a protein hash hit is a new DNA variant of a known protein: <b>INF</b>.</p></div></div>
+   <div class="step key"><div class="n">5</div><div><h3>Pre-filter, then align</h3><p>For the remaining proteins, a minimizer index picks up to 30 likely representatives; each is aligned exactly and scored as a BLAST Score Ratio (BSR).</p></div></div>
+   <div class="step key"><div class="n">6</div><div><h3>Representative determination</h3><p>A CDS that scores just above the threshold (BSR 0.6–0.7) is a distant variant: it joins the representatives and the unmatched CDS are aligned again, until nothing new appears (up to 10 rounds).</p></div></div>
+   <div class="step"><div class="n">7</div><div><h3>Classify and write</h3><p>Apply chewBBACA's rules to give each locus in each genome one of eleven classes, then write the profile matrices, CRC32-hashed profiles, statistics and novel alleles.</p></div></div>
+   <div class="step"><div class="n">·</div><div><h3>Same files as chewBBACA</h3><p><code>results_alleles.tsv</code>, <code>results_alleles_hashed.tsv</code>, <code>results_statistics.tsv</code>, <code>results_contigsInfo.tsv</code>. The schema is read-only unless <code>--update-schema</code> is given.</p></div></div>
+  </div>
+ </div>
+</section>
+
+<section class="band" id="bsr" style="background:var(--soft)">
+ <div class="wrap two">
+  <div>
+   <h2>A match is a score ratio, not an identity</h2>
+   <p class="eq">BSR = <i>score(CDS, representative)</i> ÷ score(representative, representative)</p>
+   <p>The raw alignment score depends on protein length, so it is divided by the score the representative gets against itself. A CDS identical to the representative scores 1.0; chewBBACA's default threshold is 0.6.</p>
+   <p>chewBBACA computes the score with BLASTp. chewcall computes it with parasail's striped SIMD Smith-Waterman, using the same matrix and gaps as BLASTp (BLOSUM62, gap open 11, extend 1). Smith-Waterman gives the exact optimal local alignment; BLASTp is a heuristic and adjusts scores for composition, so the two can land on opposite sides of 0.6 for rare borderline pairs.</p>
+  </div>
+  <div>
+   <h3>Four candidates for one CDS</h3>
+   <div id="bars"></div>
+   <p class="cap">Illustrative values. The yellow mark is the 0.6 threshold; only the first two candidates count as matches.</p>
+  </div>
+ </div>
+</section>
+
+<section class="band" id="filter">
+ <div class="wrap two">
+  <div>
+   <h2>The pre-filter decides what gets aligned</h2>
+   <p>Aligning every protein against every representative would be millions of alignments per genome. Like chewBBACA, chewcall first reduces each protein to minimizers: from every window of five consecutive 5-letter words it keeps one, chosen by a fixed ordering. A representative is a candidate when it shares at least 20% of the query's minimizers, and the 30 with the most shared minimizers are aligned.</p>
+   <p>The filter is fast but not exact. A representative that shares too few minimizers is never aligned, even if it would have passed the BSR threshold. Short proteins are the most exposed, because they have few minimizers to share.</p>
+  </div>
+  <div>
+   <pre><code>query    M K T A Y I A K Q R Q I S F V K
+words     MKTAY KTAYI TAYIA AYIAK ...
+minimizers keep one word per window
+
+shared with representative A  14/18  → candidate
+shared with representative B   2/18  → skipped</code></pre>
+   <div class="note">Defaults match the values hardcoded in chewBBACA 3.5.4: <code>--minimizer-k 5</code>, <code>--minimizer-w 5</code>, <code>--minimizer-threshold 0.2</code>, <code>--max-targets 30</code>. <code>--brute-residual</code> skips the filter for residual CDS, at a higher cost.</div>
+  </div>
+ </div>
+</section>
+
+<section class="band" id="classes">
+ <div class="wrap">
+  <h2>Eleven classes, chewBBACA's rules</h2>
+  <p style="max-width:70ch;color:var(--mute);margin-top:-6px">Only EXC and INF are valid allele calls; every other class is reported instead of a number. Size checks compare the CDS length with the locus's mode length ±20%.</p>
+  <div class="scroll"><table class="stack">
+   <thead><tr><th>Class</th><th>Meaning</th><th>When</th></tr></thead>
+   <tbody id="cls"></tbody>
+  </table></div>
+ </div>
+</section>
+
+<section class="band" id="audit" style="background:var(--soft)">
+ <div class="wrap two">
+  <div>
+   <h2>Check the schema before you trust the filter</h2>
+   <p><code>schema_audit</code> asks, for each locus, whether every known allele would still reach one of the locus's representatives through the pre-filter. It computes the worst-case minimizer overlap of the locus:</p>
+   <p class="eq">wcr = min over alleles, max over representatives, of the overlap</p>
+   <p>A locus with wcr below the filter threshold has at least one schema allele that the filter would silently drop. Curators can then add representatives to those loci, or lower <code>--minimizer-threshold</code>, before running.</p>
+  </div>
+  <div>
+<pre><code>schema_audit --schema schema/ \
+    --threshold 0.20 --exclude-inferred \
+    --out audit_report.tsv --cpu 8
+
+# make every locus filter-safe by construction
+constructive_remedy -g schema/ -o schema_enriched/ \
+    --k 5 --w 5 --threshold 0.20 --cpu 8
+
+# sweep (k, w, tau, kappa) for Pareto-optimal settings
+schema_audit_pareto -g schema/ --kappa-values 5,10,30,0</code></pre>
+  </div>
+ </div>
+</section>
+
+<section class="band">
+ <div class="wrap two">
+  <div>
+   <h2>Run it</h2>
+<pre><code>docker run --rm -v "$PWD":/data ghcr.io/genpat-it/chewcall:0.3.0 \
+    -i /data/genomes -g /data/schema -o /data/out \
+    --cpu 8 --cds-input /data/cds</code></pre>
+   <p>To build from source, install <a href="https://github.com/jeffdaily/parasail">parasail</a> and run <code>cargo build --release</code>. The <a href="https://github.com/genpat-it/chewcall#readme">README</a> lists every option.</p>
+  </div>
+  <div class="note">
+   <b style="color:var(--ink)">Not affiliated with chewBBACA.</b> chewcall is an independent reimplementation of the chewBBACA AlleleCall algorithm and is not endorsed by its authors. It is meant as a compatible complement to <a href="https://github.com/B-UMMI/chewBBACA">chewBBACA</a>, whose developers deserve full credit for the original algorithm and the schema ecosystem. If you use chewcall, please also cite chewBBACA: Silva M, Machado MP, Silva DN, et al. chewBBACA: A complete suite for gene-by-gene schema creation and strain identification. <i>Microbial Genomics</i> 2018;4(3):e000166. <a href="https://doi.org/10.1099/mgen.0.000166">doi:10.1099/mgen.0.000166</a>. chewcall is distributed under the same licence family (GPL-3.0-or-later).
+  </div>
+ </div>
+</section>
+
+<footer class="band rule"><div class="wrap">GenPat team, <a href="https://www.izs.it/">Istituto Zooprofilattico Sperimentale dell'Abruzzo e del Molise</a> · GPL-3.0-or-later · <a href="https://github.com/genpat-it/chewcall">github.com/genpat-it/chewcall</a></div></footer>
+
+<script>
+{
+const C=[
+ ["EXC","Exact match","DNA identical to a schema allele"],
+ ["INF","Inferred new allele","BSR ≥ 0.6 and length within the size range; or a known protein with new DNA"],
+ ["ASM","Allele smaller than mode","Match shorter than mode length − 20%"],
+ ["ALM","Allele larger than mode","Match longer than mode length + 20%"],
+ ["PLOT3","Possible locus on the tip","Match runs off the 3′ end of a contig"],
+ ["PLOT5","Possible locus on the tip","Match runs off the 5′ end of a contig"],
+ ["LOTSC","Locus on the small contig","The whole contig is shorter than the representative"],
+ ["NIPH","Non-informative paralogous hit","Several CDS in one genome match the locus"],
+ ["NIPHEM","NIPH, exact matches","Several CDS match the locus, all exactly"],
+ ["PAMA","Paralogous match","One CDS matches more than one locus"],
+ ["LNF","Locus not found","No CDS reaches the threshold"]];
+const esc=s=>String(s).replace(/[&<>"']/g,c=>({"&":"&amp;","<":"&lt;",">":"&gt;",'"':"&quot;","'":"&#39;"}[c]));
+document.getElementById("cls").innerHTML=C.map(([k,m,w])=>`<tr><td data-l="Class">${k==="EXC"||k==="INF"?`<span class="tag">${k}</span>`:esc(k)}</td><td data-l="Meaning">${esc(m)}</td><td data-l="When">${esc(w)}</td></tr>`).join("");
+const B=[["rep 1",0.94],["rep 7",0.71],["rep 3",0.48],["rep 12",0.22]];
+document.getElementById("bars").innerHTML=B.map(([n,v])=>`<div class="bar ${v>=0.6?"ok":"no"}"><span>${n}</span><span class="t"><b style="width:${v*100}%"></b><span class="th" style="left:60%"></span></span><span class="v">${v.toFixed(2)}</span></div>`).join("");
+
+const S=[
+ ["CDS","all genomes"],
+ ["dedup","distinct only"],
+ ["exact DNA","→ EXC"],
+ ["exact protein","→ INF"],
+ ["minimizers","top 30"],
+ ["Smith-Waterman","BSR ≥ 0.6"],
+ ["new reps","BSR 0.6–0.7"],
+ ["classify","11 classes"]];
+const EXIT=[0,1,1,1,0,1,1,0]; // stations where CDS leave the line
+const box=document.getElementById("route");
+const draw=()=>{
+ const W=box.clientWidth,H=box.clientHeight,vert=W<900,n=S.length;
+ let o="";
+ const pts=S.map((_,i)=>vert?[W*0.2,40+i*(H-80)/(n-1)]:[60+i*(W-120)/(n-1),H*0.42]);
+ const [x0,y0]=pts[0],[x1,y1]=pts[n-1];
+ o+=`<line x1="${x0}" y1="${y0}" x2="${x1}" y2="${y1}" stroke="var(--ink)" stroke-width="10" stroke-linecap="round"/>`;
+ o+=`<line x1="${x0}" y1="${y0}" x2="${x1}" y2="${y1}" stroke="#ffe600" stroke-width="4" stroke-linecap="round"/>`;
+ pts.forEach(([x,y],i)=>{
+  if(EXIT[i]){
+   const ex=vert?x+70:x,ey=vert?y:y+70;
+   o+=`<line x1="${x}" y1="${y}" x2="${ex}" y2="${ey}" stroke="var(--ink)" stroke-width="2" stroke-dasharray="4 4"/>`;
+  }
+  o+=`<circle cx="${x}" cy="${y}" r="13" fill="var(--bg)" stroke="var(--ink)" stroke-width="3"/>`;
+  if(i===4||i===5||i===6)o+=`<circle cx="${x}" cy="${y}" r="6" fill="var(--ink)"/>`;
+  const [name,sub]=S[i];
+  if(vert){
+   o+=`<text x="${x+(EXIT[i]?84:26)}" y="${y-2}" font-weight="700">${name}</text><text x="${x+(EXIT[i]?84:26)}" y="${y+16}" style="fill:var(--mute)">${sub}</text>`;
+  }else{
+   const up=i%2===0;
+   o+=`<text x="${x}" y="${up?y-30:y-30}" text-anchor="middle" font-weight="700">${name}</text>`;
+   o+=`<text x="${x}" y="${y+(EXIT[i]?96:40)}" text-anchor="middle" style="fill:var(--mute)">${sub}</text>`;
+  }
+ });
+ // tokens travelling the line
+ for(let k=0;k<5;k++){
+  const d=(k*1.3).toFixed(1);
+  o+=`<rect class="tok" width="14" height="14" x="-7" y="-7" fill="var(--ink)" style="offset-path:path('M${x0} ${y0} L${x1} ${y1}');animation:run 9s linear ${d}s infinite"/>`;
+ }
+ box.innerHTML=`<svg aria-hidden="true">${o}</svg>`;
+ box.style.minHeight=vert?"560px":"330px";
+};
+const st=document.createElement("style");
+st.textContent="@keyframes run{0%{offset-distance:0%;opacity:0}5%{opacity:1}90%{opacity:1}100%{offset-distance:100%;opacity:0}}";
+document.head.appendChild(st);
+const ro=new ResizeObserver(draw);ro.observe(box);
+}
+</script>
+</body>
+</html>

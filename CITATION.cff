@@ -37,3 +37,28 @@ preferred-citation:
       given-names: "Adriano"
     - family-names: "Radomski"
       given-names: "Nicolas"
+references:
+  - type: article
+    title: "chewBBACA: A complete suite for gene-by-gene schema creation and strain identification"
+    authors:
+      - family-names: "Silva"
+        given-names: "Mickael"
+      - family-names: "Machado"
+        given-names: "Miguel P."
+      - family-names: "Silva"
+        given-names: "Diogo N."
+      - family-names: "Rossi"
+        given-names: "Mirko"
+      - family-names: "Moran-Gilad"
+        given-names: "Jacob"
+      - family-names: "Santos"
+        given-names: "Sergio"
+      - family-names: "Ramirez"
+        given-names: "Mario"
+      - family-names: "Carriço"
+        given-names: "João A."
+    journal: "Microbial Genomics"
+    year: 2018
+    volume: 4
+    issue: 3
+    doi: "10.1099/mgen.0.000166"
