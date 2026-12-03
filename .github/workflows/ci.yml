@@ -22,7 +22,7 @@ jobs:
       - name: Build parasail
         run: |
           git clone --depth 1 --branch "${PARASAIL_VERSION}" https://github.com/jeffdaily/parasail.git /opt/parasail
-          cmake -S /opt/parasail -B /opt/parasail/build -DCMAKE_BUILD_TYPE=Release
+          cmake -S /opt/parasail -B /opt/parasail/build -DCMAKE_BUILD_TYPE=Release -DCMAKE_POLICY_VERSION_MINIMUM=3.5
           cmake --build /opt/parasail/build -j"$(nproc)"
 
       - name: Rust toolchain

@@ -18,7 +18,7 @@ RUN apt-get update && apt-get install -y --no-install-recommends \
 ARG PARASAIL_VERSION=v2.6.2
 RUN git clone --depth 1 --branch ${PARASAIL_VERSION} \
         https://github.com/jeffdaily/parasail.git /opt/parasail \
-    && cmake -S /opt/parasail -B /opt/parasail/build -DCMAKE_BUILD_TYPE=Release \
+    && cmake -S /opt/parasail -B /opt/parasail/build -DCMAKE_BUILD_TYPE=Release -DCMAKE_POLICY_VERSION_MINIMUM=3.5 \
     && cmake --build /opt/parasail/build -j"$(nproc)"
 
 # Build chewcall (and the auxiliary binaries) against parasail
