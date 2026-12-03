@@ -1,5 +1,8 @@
 <p align="center">
-  <img src="logo.png" alt="chewcall" width="420">
+  <picture>
+    <source media="(prefers-color-scheme: dark)" srcset="docs/logo-dark.svg">
+    <img src="docs/logo.svg" alt="chewcall" width="420">
+  </picture>
 </p>
 
 # chewcall
