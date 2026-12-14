@@ -50,16 +50,16 @@ def mechanism(direction, cb, cc):
     """Map a transition to a coarse mechanism category."""
     if direction == "cc_only":
         if cb == "LNF":
-            return "M1: chewcall recovers an allele chewBBACA reports as LNF"
+            return "M1: chewcall calls, chewBBACA LNF"
         if cb in ("NIPH","NIPHEM"):
-            return "M2: chewcall resolves a single allele where chewBBACA flags a paralog"
-        return "M5: length/position edge (ASM/ALM)"
+            return "M2: chewcall single allele, chewBBACA multi-match"
+        return "M5: length/position edge case"
     else:  # cb_only
         if cc == "LNF":
-            return "M3: minimizer pre-filter recall miss (chewcall LNF)"
+            return "M3: chewBBACA infers, chewcall LNF (see S5.3)"
         if cc in ("NIPH","NIPHEM","PAMA"):
-            return "M4: chewcall is more conservative, flags a paralog/multi-match"
-        return "M5: length/position edge (ASM/ALM)"
+            return "M4: chewcall multi-match, chewBBACA single allele"
+        return "M5: length/position edge case"
 
 trans = Counter()
 examples = defaultdict(list)

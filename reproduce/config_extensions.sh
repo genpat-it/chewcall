@@ -7,7 +7,10 @@ ROOT="$(cd "$HERE/.." && pwd)"
 
 [ -f "$HERE/config.local.sh" ] && source "$HERE/config.local.sh"
 
-_repo_root="$(cd "$HERE/../.." && pwd)"   # chewbbacca-rs when run from the repo
+# repository root: reproduce/ sits at the root (git checkout) or under paper/ (archive)
+if [ -f "$HERE/../Cargo.toml" ]; then _repo_root="$(cd "$HERE/.." && pwd)"; else _repo_root="$(cd "$HERE/../.." && pwd)"; fi
+# chewcall source tree used to build the analysis examples (e.g. a v0.3.0 checkout)
+: "${CHEWCALL_SRC:=$_repo_root}"
 : "${CHEWCALL_BIN:=$([ -x "$_repo_root/target/release/chewcall" ] && echo "$_repo_root/target/release/chewcall" || echo chewcall)}"
 : "${CONSTRUCTIVE_REMEDY_BIN:=$([ -x "$_repo_root/target/release/constructive_remedy" ] && echo "$_repo_root/target/release/constructive_remedy" || echo constructive_remedy)}"
 : "${SCHEMA_AUDIT_BIN:=$([ -x "$_repo_root/target/release/schema_audit" ] && echo "$_repo_root/target/release/schema_audit" || echo schema_audit)}"

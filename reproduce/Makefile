@@ -1,7 +1,7 @@
 # Makefile — full reproduction of the chewcall paper, with a convergence gate.
 #
 #   make help        list targets
-#   make all         build -> run chewcall + chewBBACA refs + FDA -> tables/figures
+#   make all         build -> run chewcall + chewBBACA refs + GEN-FS -> tables/figures
 #   make verify      assert chewcall and chewBBACA converge (cell-by-cell CRC32)
 #   make brute       demo: chewcall --brute-residual on Lm, then verify convergence
 #
@@ -16,13 +16,15 @@ SHELL := /bin/bash
 .SHELLFLAGS := -eu -o pipefail -c
 
 REPRO_DIR := $(abspath $(dir $(lastword $(MAKEFILE_LIST))))
-REPO_ROOT := $(abspath $(REPRO_DIR)/../..)
+# reproduce/ sits at the repository root (git checkout) or under paper/ (archive)
+REPO_ROOT := $(abspath $(if $(wildcard $(REPRO_DIR)/../Cargo.toml),$(REPRO_DIR)/..,$(REPRO_DIR)/../..))
 OUT_TEX   := $(REPRO_DIR)/output
 PY        := python3
 DATASETS  := lm se ec cj
 
-.PHONY: help all build chewcall refs fda tables figures supp supp-ablation verify brute \
-        remedy pareto determinism gpu ext-table extensions repro-all check-inputs clean
+.PHONY: help all build chewcall refs genfs tables figures supp supp-ablation verify brute \
+        remedy pareto determinism gpu ext-table extensions repro-all check-inputs clean \
+        diagnostic speedup kappa inf-lnf seed-removal composition asymmetry revision
 
 help:
 	@echo "chewcall paper reproduction"
@@ -30,7 +32,7 @@ help:
 	@echo "  build       build chewcall + constructive_remedy + schema_audit_pareto"
 	@echo "  chewcall    run chewcall on the 8 BeONE datasets (shcds + e2e x3 reps)"
 	@echo "  refs        run chewBBACA v3.5.4 and v3.3.10 reference calls"
-	@echo "  fda         run chewcall + chewBBACA on the 4 FDA outbreak datasets"
+	@echo "  genfs       run chewcall + chewBBACA on the 4 GEN-FS benchmark outbreak datasets"
 	@echo "  tables      regenerate paper Tables 1-5,7 into $(OUT_TEX)/"
 	@echo "  figures     regenerate Figure 2 into $(OUT_TEX)/"
 	@echo "  supp        regenerate Supplementary S2/S3/S4 into $(OUT_TEX)/"
@@ -44,9 +46,18 @@ help:
 	@echo "  ext-table   render Table tab:filter_safety from the remedy summary"
 	@echo "  extensions  remedy + pareto + determinism + gpu + ext-table"
 	@echo "  supp-ablation minimizer ablation table (Suppl tab:ablation)"
+	@echo " diagnostics and revision analyses (script set 14-21):"
+	@echo "  diagnostic  Supplementary S5.1/S5.2: actionable-cell mechanisms (14)"
+	@echo "  speedup     Supplementary S7: speedup ablation (16)"
+	@echo "  kappa       Supplementary S4.3: effect of the top-kappa cap (17)"
+	@echo "  inf-lnf     Supplementary S5.3: per-cell causes of INF->LNF cells (18)"
+	@echo "  seed-removal Supplementary S5.3: chewBBACA control vs seed-removal run (19)"
+	@echo "  composition Supplementary S8: dataset composition (20; METADATA_DIR, PUBMLST_DB)"
+	@echo "  asymmetry   Discussion: loci behind the largest asymmetries (21)"
+	@echo "  revision    diagnostic + kappa + inf-lnf + seed-removal + asymmetry"
 	@echo " everything:"
 	@echo "  check-inputs report which tools / data / conda envs are present"
-	@echo "  all         core pipeline (build -> chewcall -> refs -> fda -> tables ...)"
+	@echo "  all         core pipeline (build -> chewcall -> refs -> genfs -> tables ...)"
 	@echo "  repro-all   all + extensions  (total reproduction)"
 
 # ---- Input doctor: what is present, what is missing ----------------
@@ -67,7 +78,7 @@ check-inputs:
 	  [ -d "$$s/short" ] && echo "  OK   $$org schema  $$s" || echo "  MISS $$org schema  $$s"; done
 	[ -d "$$GENOMES_lm" ] && echo "  OK   lm genomes  $$GENOMES_lm" || echo "  MISS lm genomes (determinism/gpu)"
 	[ -d "$$CDS_lm" ]     && echo "  OK   lm CDS      $$CDS_lm"     || echo "  MISS lm CDS (determinism/gpu)"
-	echo "(core targets all/chewcall/refs/fda use config.sh BENCH_BASE staging; see README.)"
+	echo "(core targets all/chewcall/refs/genfs use config.sh BENCH_BASE staging; see README.)"
 
 # ---- Supplementary ablation table ----------------------------------
 supp-ablation:
@@ -87,8 +98,8 @@ refs:
 	./02_run_chewbbaca_BeONE.sh 354  all
 	./02_run_chewbbaca_BeONE.sh 3310 all
 
-fda:
-	cd $(REPRO_DIR) && ./03_run_FDA_outbreak.sh
+genfs:
+	cd $(REPRO_DIR) && ./03_run_GENFS_outbreak.sh
 
 # ---- 4-9. Tables and figures ---------------------------------------
 $(OUT_TEX):
@@ -160,17 +171,49 @@ gpu:
 	cd $(REPRO_DIR) && bash 13_gpu_vs_cpu.sh
 
 ext-table: remedy | $(OUT_TEX)
-	cd $(REPRO_DIR) && $(PY) 15_table_filter_safety.py \
-	  output/extensions/filter_safety/filter_safety_summary.tsv > $(OUT_TEX)/table_filter_safety.tex
+	cd $(REPRO_DIR) && source config_extensions.sh
+	$(PY) 15_table_filter_safety.py \
+	  "$$EXT_OUT/filter_safety/filter_safety_summary.tsv" > $(OUT_TEX)/table_filter_safety.tex
 	@echo "Wrote $(OUT_TEX)/table_filter_safety.tex"
 
 extensions: build remedy pareto determinism gpu ext-table
 	@echo "Algorithmic-extension reproduction complete."
 
-all: build chewcall refs fda tables figures supp
+# ---- Diagnostics and revision analyses (script set 14-21) -----------
+diagnostic: | $(OUT_TEX)
+	cd $(REPRO_DIR) && source config.sh
+	$(PY) 14_supp_diagnostic_cases.py > $(OUT_TEX)/tables_S5_1_S5_2.txt
+
+speedup:
+	cd $(REPRO_DIR) && bash 16_ablation_speedup.sh
+
+kappa:
+	cd $(REPRO_DIR) && bash 17_kappa_audit.sh
+
+inf-lnf: | $(OUT_TEX)
+	cd $(REPRO_DIR) && source config.sh
+	$(PY) 18_inf_lnf_per_cell.py | tee $(OUT_TEX)/table_S5_3.txt
+
+seed-removal:
+	cd $(REPRO_DIR) && bash 19_seed_removal.sh
+
+composition: | $(OUT_TEX)
+	cd $(REPRO_DIR) && source config.sh
+	: "$${METADATA_DIR:?set METADATA_DIR to the folder with the BeONE *_metadata.xlsx files}"
+	: "$${PUBMLST_DB:?set PUBMLST_DB to the pubmlst folder of the mlst tool}"
+	$(PY) 20_dataset_composition.py "$$METADATA_DIR" "$$PUBMLST_DB" | tee $(OUT_TEX)/table_S8.txt
+
+asymmetry: | $(OUT_TEX)
+	cd $(REPRO_DIR) && source config.sh
+	$(PY) 21_asymmetry_by_locus.py | tee $(OUT_TEX)/asymmetry_by_locus.txt
+
+revision: diagnostic kappa inf-lnf seed-removal asymmetry
+	@echo "Revision analyses complete (run 'make composition' separately: it needs the metadata files)."
+
+all: build chewcall refs genfs tables figures supp
 	@echo "Core reproduction complete. Run 'make verify' for the convergence gate."
 
-repro-all: all extensions verify
+repro-all: all extensions revision verify
 	@echo "TOTAL reproduction complete (core + extensions + convergence gate)."
 
 clean:

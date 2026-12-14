@@ -9,14 +9,16 @@
 #     git-ignored).
 
 HERE="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
-ROOT="$(cd "$HERE/.." && pwd)"          # paper_gm/ (repo) or archive root
+ROOT="$(cd "$HERE/.." && pwd)"          # repository root or archive root
 
 # Optional local overrides (not committed / not shipped)
 [ -f "$HERE/config.local.sh" ] && source "$HERE/config.local.sh"
 
 # ---- Tools --------------------------------------------------------
 # Use the repo-built binary if present, otherwise expect chewcall on PATH.
-_repo_bin="$HERE/../../target/release/chewcall"
+# reproduce/ sits at the repository root (git checkout) or under paper/ (archive)
+_repo_bin="$HERE/../target/release/chewcall"
+[ -x "$_repo_bin" ] || _repo_bin="$HERE/../../target/release/chewcall"
 : "${CHEWCALL_BIN:=$([ -x "$_repo_bin" ] && echo "$_repo_bin" || echo chewcall)}"
 : "${PARASAIL_LIB:=/usr/local/lib}"
 : "${CONDA_ENV_354:=chewbbaca_354}"
@@ -52,11 +54,13 @@ _repo_bin="$HERE/../../target/release/chewcall"
 : "${CDS_EC_PUB:=$BENCH_BASE/data/ec_public/cds}"
 : "${CDS_CJ_PUB:=$BENCH_BASE/data/cj_public/cds}"
 
-# cgMLST locus lists + FDA outbreak data
+# cgMLST locus lists + GEN-FS benchmark outbreak data
 : "${CGMLST_LOCI_SE:=$PAPER_BASE/cgmlst_loci/se_cgmlst_loci.txt}"
 : "${CGMLST_LOCI_EC:=$PAPER_BASE/cgmlst_loci/ec_cgmlst_loci.txt}"
 : "${CGMLST_LOCI_CJ:=$PAPER_BASE/cgmlst_loci/cj_cgmlst_loci.txt}"
-: "${FDA_BASE:=$PAPER_BASE/fda}"
+: "${GENFS_BASE:=$PAPER_BASE/genfs}"
+# archives prepared before the GEN-FS renaming used the directory name "fda"
+[ -d "$GENFS_BASE" ] || { [ -d "$PAPER_BASE/fda" ] && GENFS_BASE="$PAPER_BASE/fda"; }
 
 # ---- Output -------------------------------------------------------
 : "${OUT_ROOT:=$ROOT/results}"
@@ -73,5 +77,5 @@ export CHEWCALL_BIN PARASAIL_LIB CONDA_ENV_354 CONDA_ENV_3310 \
        GENOMES_LM_PUB GENOMES_SE_PUB GENOMES_EC_PUB GENOMES_CJ_PUB \
        CDS_LM_CONS CDS_SE_CONS CDS_EC_CONS CDS_CJ_CONS \
        CDS_LM_PUB CDS_SE_PUB CDS_EC_PUB CDS_CJ_PUB \
-       CGMLST_LOCI_SE CGMLST_LOCI_EC CGMLST_LOCI_CJ FDA_BASE \
+       CGMLST_LOCI_SE CGMLST_LOCI_EC CGMLST_LOCI_CJ GENFS_BASE \
        OUT_ROOT OUT_CHEWCALL OUT_C354 OUT_C3310 CPU REPS
